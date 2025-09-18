@@ -457,37 +457,57 @@ class PixelMovementDemo {
     async exportVideo() {
         // Disable export button while recording
         this.disableControls(['export-btn']);
-        
-        if (!this.movementEngine.isRunning) {
-            this.updateStatus('Starting animation for video export...');
-            this.startAnimation();
-            // Wait a moment for animation to start
-            await new Promise(resolve => setTimeout(resolve, 100));
+
+        // Store whether animation was already running
+        const wasRunning = this.movementEngine.isRunning;
+
+        // If animation is not running, ensure we start with the original image
+        if (!wasRunning) {
+            // Reset to show the original image
+            this.movementEngine.reset();
+            if (this.currentImage) {
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+                this.ctx.drawImage(this.currentImage, 0, 0, this.canvas.width, this.canvas.height);
+            }
+            this.updateStatus('Preparing video export...');
         }
-        
+
         // Choose exporter: prefer Simple MP4 for MP4, fallback to MediaRecorder
         const useSimpleMP4 = this.simpleMP4Exporter && this.simpleMP4Exporter.isWebCodecsSupported();
-        
+
         if (useSimpleMP4) {
-            await this.exportVideoSimpleMP4();
+            await this.exportVideoSimpleMP4(wasRunning);
         } else {
-            await this.exportVideoMediaRecorder();
+            await this.exportVideoMediaRecorder(wasRunning);
         }
     }
 
-    async exportVideoSimpleMP4() {
+    async exportVideoSimpleMP4(wasRunning) {
         try {
             this.updateStatus('Starting Simple MP4 recording...');
-            
+
+            // Update exporter settings with current canvas dimensions
+            this.simpleMP4Exporter.initialize(this.canvas);
+
             // Check codec support
             const codecSupport = await this.simpleMP4Exporter.checkCodecSupport();
             if (!codecSupport.supported) {
                 throw new Error(`Codec not supported: ${codecSupport.reason}`);
             }
-            
+
             await this.simpleMP4Exporter.startRecording();
             this.updateStatus(`Recording MP4 video with ${codecSupport.codec} codec... Stop animation to finish and download.`);
-            
+
+            // Capture the initial frame (original image) BEFORE starting animation
+            this.simpleMP4Exporter.recordFrame();
+
+            // Now start animation if it wasn't running
+            if (!wasRunning) {
+                this.startAnimation();
+                // Small delay to let animation initialize
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+
             // Set up frame recording callback
             this.isSimpleMP4Recording = true;
             this.movementEngine.setFrameRecordCallback(() => {
@@ -510,7 +530,7 @@ class PixelMovementDemo {
             this.updateStatus(`Simple MP4 recording failed: ${error.message}. Falling back to MediaRecorder...`);
             console.error(error);
             // Fallback to MediaRecorder
-            await this.exportVideoMediaRecorder();
+            await this.exportVideoMediaRecorder(wasRunning);
         }
     }
 
@@ -536,13 +556,28 @@ class PixelMovementDemo {
         }
     }
 
-    async exportVideoMediaRecorder() {
+    async exportVideoMediaRecorder(wasRunning) {
         try {
             this.updateStatus('Starting MediaRecorder video recording...');
-            
+
+            // Update exporter settings with current canvas dimensions
+            this.videoExporter.updateSettings({
+                width: this.canvas.width,
+                height: this.canvas.height
+            });
+
             await this.videoExporter.startRecording();
             this.updateStatus('Recording video... Stop animation to finish and download.');
-            
+
+            // Give MediaRecorder a moment to capture the initial frame
+            // This ensures the first frame is the original image before animation
+            await new Promise(resolve => setTimeout(resolve, 100));
+
+            // Now start animation if it wasn't running
+            if (!wasRunning) {
+                this.startAnimation();
+            }
+
             // Automatically stop recording after animation stops
             const checkStop = () => {
                 if (!this.movementEngine.isRunning && this.videoExporter.isRecording) {

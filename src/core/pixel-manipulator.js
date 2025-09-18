@@ -12,6 +12,15 @@ class PixelManipulator {
         this.regions = [];
         this.flowField = null;
         this.time = 0;
+
+        // Performance optimization caches
+        this.displacementCache = {
+            value: 0,
+            frameCounter: 0,
+            cacheInterval: 10, // Update every 10 frames
+            lastFrameTime: 0,
+            frameRate: 60
+        };
     }
 
     initialize(canvas) {
@@ -321,7 +330,11 @@ class PixelManipulator {
 
         // Calculate displacement strength for adaptive anti-aliasing
         const avgDisplacement = this.calculateAverageDisplacement();
-        const useHighQualityAA = avgDisplacement > 2.0; // Use MSAA for high displacement
+        const frameRate = this.displacementCache.frameRate;
+
+        // Adaptive quality: higher threshold and frame rate dependent
+        const msaaThreshold = frameRate < 30 ? 8.0 : frameRate < 45 ? 6.0 : 4.0;
+        const useHighQualityAA = avgDisplacement > msaaThreshold && frameRate > 25;
 
         // For each pixel, distribute its color using enhanced interpolation
         for (let i = 0; i < this.pixelPositions.length; i++) {
@@ -351,21 +364,44 @@ class PixelManipulator {
     calculateAverageDisplacement() {
         if (this.pixelPositions.length === 0) return 0;
 
+        const cache = this.displacementCache;
+        const currentTime = performance.now();
+
+        // Update frame rate calculation
+        if (cache.lastFrameTime > 0) {
+            const deltaTime = currentTime - cache.lastFrameTime;
+            cache.frameRate = cache.frameRate * 0.9 + (1000 / deltaTime) * 0.1; // Smooth FPS
+        }
+        cache.lastFrameTime = currentTime;
+
+        // Use cached value if within cache interval or low frame rate
+        cache.frameCounter++;
+        if (cache.frameCounter < cache.cacheInterval && cache.value > 0) {
+            return cache.value;
+        }
+
+        // Recalculate with optimizations
+        cache.frameCounter = 0;
         let totalDisplacement = 0;
-        for (let i = 0; i < this.pixelPositions.length; i++) {
+        const sampleRate = cache.frameRate < 30 ? 4 : 2; // Sample fewer pixels if frame rate is low
+
+        for (let i = 0; i < this.pixelPositions.length; i += sampleRate) {
             const pos = this.pixelPositions[i];
             const dx = pos.x - pos.originalX;
             const dy = pos.y - pos.originalY;
-            totalDisplacement += Math.sqrt(dx * dx + dy * dy);
+            // Use fast approximate distance for performance
+            const distance = dx * dx + dy * dy;
+            totalDisplacement += distance > 16 ? Math.sqrt(distance) : distance * 0.25; // Avoid sqrt for small distances
         }
 
-        return totalDisplacement / this.pixelPositions.length;
+        cache.value = totalDisplacement / (this.pixelPositions.length / sampleRate);
+        return cache.value;
     }
 
     distributeBilinearPixel(displacedData, pos, r, g, b, a) {
         // Standard bilinear distribution
-        const x1 = Math.floor(pos.x);
-        const y1 = Math.floor(pos.y);
+        const x1 = pos.x | 0; // Faster than Math.floor for positive numbers
+        const y1 = pos.y | 0; // Faster than Math.floor for positive numbers
         const x2 = x1 + 1;
         const y2 = y1 + 1;
 
@@ -386,7 +422,9 @@ class PixelManipulator {
             {x: x2, y: y2}
         ];
 
-        positions.forEach((targetPos, idx) => {
+        // Faster for-loop instead of forEach
+        for (let idx = 0; idx < 4; idx++) {
+            const targetPos = positions[idx];
             if (targetPos.x >= 0 && targetPos.x < this.width && targetPos.y >= 0 && targetPos.y < this.height) {
                 const targetIndex = targetPos.y * this.width + targetPos.x;
                 const weight = weights[idx];
@@ -399,7 +437,7 @@ class PixelManipulator {
                 displacedData[targetIndex * 4 + 1] = Math.min(255, displacedData[targetIndex * 4 + 1] * invAlpha + g * alpha);
                 displacedData[targetIndex * 4 + 2] = Math.min(255, displacedData[targetIndex * 4 + 2] * invAlpha + b * alpha);
             }
-        });
+        }
     }
 
     distributeSuperSampledPixel(displacedData, pos, r, g, b, a) {
@@ -411,12 +449,14 @@ class PixelManipulator {
             {x: 0.25, y: 0.25}
         ];
 
-        subPixelOffsets.forEach(offset => {
+        // Optimized nested for-loops instead of forEach
+        for (let offsetIdx = 0; offsetIdx < 4; offsetIdx++) {
+            const offset = subPixelOffsets[offsetIdx];
             const sampleX = pos.x + offset.x;
             const sampleY = pos.y + offset.y;
 
-            const x1 = Math.floor(sampleX);
-            const y1 = Math.floor(sampleY);
+            const x1 = sampleX | 0; // Faster than Math.floor
+            const y1 = sampleY | 0; // Faster than Math.floor
             const x2 = x1 + 1;
             const y2 = y1 + 1;
 
@@ -437,10 +477,12 @@ class PixelManipulator {
                 {x: x2, y: y2}
             ];
 
-            positions.forEach((targetPos, idx) => {
+            // Inner loop optimization
+            for (let posIdx = 0; posIdx < 4; posIdx++) {
+                const targetPos = positions[posIdx];
                 if (targetPos.x >= 0 && targetPos.x < this.width && targetPos.y >= 0 && targetPos.y < this.height) {
                     const targetIndex = targetPos.y * this.width + targetPos.x;
-                    const weight = weights[idx] * 0.25; // Divide by 4 for supersampling average
+                    const weight = weights[posIdx] * 0.25; // Divide by 4 for supersampling average
 
                     const alpha = weight * (a / 255);
                     const invAlpha = 1 - alpha;
@@ -449,8 +491,8 @@ class PixelManipulator {
                     displacedData[targetIndex * 4 + 1] = Math.min(255, displacedData[targetIndex * 4 + 1] * invAlpha + g * alpha);
                     displacedData[targetIndex * 4 + 2] = Math.min(255, displacedData[targetIndex * 4 + 2] * invAlpha + b * alpha);
                 }
-            });
-        });
+            }
+        }
     }
 
     renderRegionVisualization() {
