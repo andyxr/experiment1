@@ -1222,23 +1222,10 @@ class MovementEngine {
                 const dirX = Math.cos(rotationAngle + Math.PI/2);
                 const dirY = Math.sin(rotationAngle + Math.PI/2);
                 
-                // Draw line with optimized bounds checking
-                const maxSteps = Math.min(lineHeight, 50); // Cap max line length for performance
-                for (let lineStep = 0; lineStep < maxSteps; lineStep++) {
-                    const targetX = (x + dirX * lineStep) | 0;
-                    const targetY = (y + dirY * lineStep) | 0;
-                    
-                    // Single bounds check
-                    if ((targetX | targetY) < 0 || targetX >= width || targetY >= height) continue;
-                    
-                    const targetIndex = (targetY * width + targetX) * 4;
-                    
-                    // Use original pixel color for the line
-                    heightMapData[targetIndex] = r;
-                    heightMapData[targetIndex + 1] = g;
-                    heightMapData[targetIndex + 2] = b;
-                    heightMapData[targetIndex + 3] = 255;
-                }
+                // Draw anti-aliased line using Wu's algorithm
+                const endX = x + dirX * Math.min(lineHeight, 50);
+                const endY = y + dirY * Math.min(lineHeight, 50);
+                this.drawAntiAliasedLine(heightMapData, width, height, x, y, endX, endY, r, g, b);
             }
         }
         
@@ -1251,6 +1238,73 @@ class MovementEngine {
         
         // Update the canvas
         this.ctx.putImageData(frameData, 0, 0);
+    }
+
+    drawAntiAliasedLine(imageData, width, height, x0, y0, x1, y1, r, g, b) {
+        // Xiaolin Wu's anti-aliased line algorithm
+        const steep = Math.abs(y1 - y0) > Math.abs(x1 - x0);
+
+        if (steep) {
+            [x0, y0] = [y0, x0];
+            [x1, y1] = [y1, x1];
+        }
+
+        if (x0 > x1) {
+            [x0, x1] = [x1, x0];
+            [y0, y1] = [y1, y0];
+        }
+
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const gradient = dx === 0 ? 1 : dy / dx;
+
+        // Handle first endpoint
+        let xend = Math.round(x0);
+        let yend = y0 + gradient * (xend - x0);
+        let xgap = 1 - ((x0 + 0.5) - Math.floor(x0 + 0.5));
+        const xpxl1 = xend;
+        const ypxl1 = Math.floor(yend);
+
+        this.setPixelWithAlpha(imageData, width, height, xpxl1, ypxl1, r, g, b, (1 - (yend - ypxl1)) * xgap, steep);
+        this.setPixelWithAlpha(imageData, width, height, xpxl1, ypxl1 + 1, r, g, b, (yend - ypxl1) * xgap, steep);
+
+        let intery = yend + gradient;
+
+        // Handle second endpoint
+        xend = Math.round(x1);
+        yend = y1 + gradient * (xend - x1);
+        xgap = (x1 + 0.5) - Math.floor(x1 + 0.5);
+        const xpxl2 = xend;
+        const ypxl2 = Math.floor(yend);
+
+        this.setPixelWithAlpha(imageData, width, height, xpxl2, ypxl2, r, g, b, (1 - (yend - ypxl2)) * xgap, steep);
+        this.setPixelWithAlpha(imageData, width, height, xpxl2, ypxl2 + 1, r, g, b, (yend - ypxl2) * xgap, steep);
+
+        // Main loop - draw line between endpoints
+        for (let x = xpxl1 + 1; x < xpxl2; x++) {
+            const y = Math.floor(intery);
+            this.setPixelWithAlpha(imageData, width, height, x, y, r, g, b, 1 - (intery - y), steep);
+            this.setPixelWithAlpha(imageData, width, height, x, y + 1, r, g, b, intery - y, steep);
+            intery += gradient;
+        }
+    }
+
+    setPixelWithAlpha(imageData, width, height, x, y, r, g, b, alpha, steep) {
+        if (steep) {
+            [x, y] = [y, x];
+        }
+
+        // Bounds check
+        if (x < 0 || x >= width || y < 0 || y >= height) return;
+
+        const index = (y * width + x) * 4;
+
+        // Alpha blend the pixel
+        const invAlpha = 1 - alpha;
+        imageData[index] = Math.min(255, imageData[index] * invAlpha + r * alpha);
+        imageData[index + 1] = Math.min(255, imageData[index + 1] * invAlpha + g * alpha);
+        imageData[index + 2] = Math.min(255, imageData[index + 2] * invAlpha + b * alpha);
+        imageData[index + 3] = 255;
     }
 
     createPresets() {

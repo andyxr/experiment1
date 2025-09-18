@@ -20,6 +20,30 @@ class PixelManipulator {
         this.width = canvas.width;
         this.height = canvas.height;
         this.imageData = this.ctx.createImageData(this.width, this.height);
+
+        // Configure canvas context for optimal anti-aliasing
+        this.configureAntiAliasing();
+    }
+
+    configureAntiAliasing() {
+        // Enable image smoothing for better interpolation
+        this.ctx.imageSmoothingEnabled = true;
+
+        // Set high quality interpolation if supported
+        if ('imageSmoothingQuality' in this.ctx) {
+            this.ctx.imageSmoothingQuality = 'high';
+        }
+
+        // Handle vendor prefixes for older browsers
+        if ('webkitImageSmoothingEnabled' in this.ctx) {
+            this.ctx.webkitImageSmoothingEnabled = true;
+        }
+        if ('mozImageSmoothingEnabled' in this.ctx) {
+            this.ctx.mozImageSmoothingEnabled = true;
+        }
+        if ('msImageSmoothingEnabled' in this.ctx) {
+            this.ctx.msImageSmoothingEnabled = true;
+        }
     }
 
     loadImageData(imageData) {
@@ -231,13 +255,13 @@ class PixelManipulator {
     }
 
     renderFrame() {
-        // Create displaced image data
-        const displacedImageData = this.createDisplacedImage();
-        
+        // Use anti-aliased interpolated rendering by default for smoother results
+        const displacedImageData = this.createInterpolatedDisplacedImage();
+
         // Clear canvas and render displaced image
         this.ctx.clearRect(0, 0, this.width, this.height);
         this.ctx.putImageData(displacedImageData, 0, 0);
-        
+
         return displacedImageData;
     }
 
@@ -284,9 +308,9 @@ class PixelManipulator {
     }
 
     createInterpolatedDisplacedImage() {
-        // Alternative method using bilinear interpolation for smoother results
+        // Enhanced method with adaptive multi-sample anti-aliasing
         const displacedData = new Uint8ClampedArray(this.width * this.height * 4);
-        
+
         // Fill with black initially
         for (let i = 0; i < displacedData.length; i += 4) {
             displacedData[i] = 0;
@@ -294,59 +318,139 @@ class PixelManipulator {
             displacedData[i + 2] = 0;
             displacedData[i + 3] = 255;
         }
-        
-        // For each pixel, distribute its color to nearby positions based on displacement
+
+        // Calculate displacement strength for adaptive anti-aliasing
+        const avgDisplacement = this.calculateAverageDisplacement();
+        const useHighQualityAA = avgDisplacement > 2.0; // Use MSAA for high displacement
+
+        // For each pixel, distribute its color using enhanced interpolation
         for (let i = 0; i < this.pixelPositions.length; i++) {
             const pos = this.pixelPositions[i];
             const originalIndex = pos.originalY * this.width + pos.originalX;
-            
+
             if (originalIndex < 0 || originalIndex * 4 >= this.originalData.length) continue;
-            
+
             // Get original pixel color
             const r = this.originalData[originalIndex * 4];
             const g = this.originalData[originalIndex * 4 + 1];
             const b = this.originalData[originalIndex * 4 + 2];
             const a = this.originalData[originalIndex * 4 + 3];
-            
-            // Distribute to 4 nearest pixels using bilinear interpolation
-            const x1 = Math.floor(pos.x);
-            const y1 = Math.floor(pos.y);
+
+            if (useHighQualityAA) {
+                // Use 2x2 supersampling for high-displacement pixels
+                this.distributeSuperSampledPixel(displacedData, pos, r, g, b, a);
+            } else {
+                // Use standard bilinear interpolation
+                this.distributeBilinearPixel(displacedData, pos, r, g, b, a);
+            }
+        }
+
+        return new ImageData(displacedData, this.width, this.height);
+    }
+
+    calculateAverageDisplacement() {
+        if (this.pixelPositions.length === 0) return 0;
+
+        let totalDisplacement = 0;
+        for (let i = 0; i < this.pixelPositions.length; i++) {
+            const pos = this.pixelPositions[i];
+            const dx = pos.x - pos.originalX;
+            const dy = pos.y - pos.originalY;
+            totalDisplacement += Math.sqrt(dx * dx + dy * dy);
+        }
+
+        return totalDisplacement / this.pixelPositions.length;
+    }
+
+    distributeBilinearPixel(displacedData, pos, r, g, b, a) {
+        // Standard bilinear distribution
+        const x1 = Math.floor(pos.x);
+        const y1 = Math.floor(pos.y);
+        const x2 = x1 + 1;
+        const y2 = y1 + 1;
+
+        const fx = pos.x - x1;
+        const fy = pos.y - y1;
+
+        const weights = [
+            (1 - fx) * (1 - fy), // Top-left
+            fx * (1 - fy),       // Top-right
+            (1 - fx) * fy,       // Bottom-left
+            fx * fy              // Bottom-right
+        ];
+
+        const positions = [
+            {x: x1, y: y1},
+            {x: x2, y: y1},
+            {x: x1, y: y2},
+            {x: x2, y: y2}
+        ];
+
+        positions.forEach((targetPos, idx) => {
+            if (targetPos.x >= 0 && targetPos.x < this.width && targetPos.y >= 0 && targetPos.y < this.height) {
+                const targetIndex = targetPos.y * this.width + targetPos.x;
+                const weight = weights[idx];
+
+                // Enhanced alpha blending
+                const alpha = weight * (a / 255);
+                const invAlpha = 1 - alpha;
+
+                displacedData[targetIndex * 4] = Math.min(255, displacedData[targetIndex * 4] * invAlpha + r * alpha);
+                displacedData[targetIndex * 4 + 1] = Math.min(255, displacedData[targetIndex * 4 + 1] * invAlpha + g * alpha);
+                displacedData[targetIndex * 4 + 2] = Math.min(255, displacedData[targetIndex * 4 + 2] * invAlpha + b * alpha);
+            }
+        });
+    }
+
+    distributeSuperSampledPixel(displacedData, pos, r, g, b, a) {
+        // 2x2 supersampling with jittered sub-pixel positions
+        const subPixelOffsets = [
+            {x: -0.25, y: -0.25},
+            {x: 0.25, y: -0.25},
+            {x: -0.25, y: 0.25},
+            {x: 0.25, y: 0.25}
+        ];
+
+        subPixelOffsets.forEach(offset => {
+            const sampleX = pos.x + offset.x;
+            const sampleY = pos.y + offset.y;
+
+            const x1 = Math.floor(sampleX);
+            const y1 = Math.floor(sampleY);
             const x2 = x1 + 1;
             const y2 = y1 + 1;
-            
-            const fx = pos.x - x1;
-            const fy = pos.y - y1;
-            
-            // Calculate weights for bilinear interpolation
+
+            const fx = sampleX - x1;
+            const fy = sampleY - y1;
+
             const weights = [
                 (1 - fx) * (1 - fy), // Top-left
                 fx * (1 - fy),       // Top-right
                 (1 - fx) * fy,       // Bottom-left
                 fx * fy              // Bottom-right
             ];
-            
+
             const positions = [
                 {x: x1, y: y1},
                 {x: x2, y: y1},
                 {x: x1, y: y2},
                 {x: x2, y: y2}
             ];
-            
-            // Distribute color to each position based on weight
-            positions.forEach((pos, idx) => {
-                if (pos.x >= 0 && pos.x < this.width && pos.y >= 0 && pos.y < this.height) {
-                    const targetIndex = pos.y * this.width + pos.x;
-                    const weight = weights[idx];
-                    
-                    // Blend colors (simple additive blending)
-                    displacedData[targetIndex * 4] = Math.min(255, displacedData[targetIndex * 4] + r * weight);
-                    displacedData[targetIndex * 4 + 1] = Math.min(255, displacedData[targetIndex * 4 + 1] + g * weight);
-                    displacedData[targetIndex * 4 + 2] = Math.min(255, displacedData[targetIndex * 4 + 2] + b * weight);
+
+            positions.forEach((targetPos, idx) => {
+                if (targetPos.x >= 0 && targetPos.x < this.width && targetPos.y >= 0 && targetPos.y < this.height) {
+                    const targetIndex = targetPos.y * this.width + targetPos.x;
+                    const weight = weights[idx] * 0.25; // Divide by 4 for supersampling average
+
+                    const alpha = weight * (a / 255);
+                    const invAlpha = 1 - alpha;
+
+                    displacedData[targetIndex * 4] = Math.min(255, displacedData[targetIndex * 4] * invAlpha + r * alpha);
+                    displacedData[targetIndex * 4 + 1] = Math.min(255, displacedData[targetIndex * 4 + 1] * invAlpha + g * alpha);
+                    displacedData[targetIndex * 4 + 2] = Math.min(255, displacedData[targetIndex * 4 + 2] * invAlpha + b * alpha);
                 }
             });
-        }
-        
-        return new ImageData(displacedData, this.width, this.height);
+        });
     }
 
     renderRegionVisualization() {
