@@ -28,7 +28,9 @@ class MovementEngine {
             flowStrength: 1.0,
             timeStep: 0.01,
             particleLifetime: 2000,
-            trailLength: 10
+            trailLength: 10,
+            passingWellStrength: 0, // 0-10 scale for gravity well pull strength
+            passingWellSpeed: 5 // 0.1-10 scale for well movement speed
         };
         
         this.flowFieldCache = new Map();
@@ -69,6 +71,15 @@ class MovementEngine {
             scheduledAtMs: null,
             activeFramesRemaining: 0
         };
+
+        // Passing Well system
+        this.passingWell = {
+            x: 0,
+            y: 0,
+            dx: 0, // Velocity x
+            dy: 0, // Velocity y
+            isActive: false
+        };
     }
 
     initialize(canvas) {
@@ -94,20 +105,38 @@ class MovementEngine {
     setParameter(name, value) {
         if (name in this.params) {
             this.params[name] = value;
-            
+
             // Trigger flow field regeneration for relevant parameters
             if (['noiseScale', 'flowFieldType', 'flowStrength'].includes(name)) {
                 this.generateFlowField();
-                
+
                 // For chromatic flow, reset velocities to see immediate strength changes
                 if (this.params.flowFieldType === 'chromatic' && name === 'flowStrength') {
                     this.pixelManipulator.resetVelocities();
                 }
+
+                // Spawn passing well when flow type is set to passingWell
+                if (this.params.flowFieldType === 'passingWell' && this.params.passingWellStrength > 0) {
+                    this.spawnPassingWell();
+                }
             }
-            
+
             // Trigger gravity wells regeneration for gravity changes
             if (name === 'gravityStrength') {
                 this.generateGravityWells();
+            }
+
+            // Spawn passing well when strength is changed
+            if (name === 'passingWellStrength' || name === 'passingWellSpeed') {
+                if (this.params.flowFieldType === 'passingWell' && this.params.passingWellStrength > 0 && !this.passingWell.isActive) {
+                    this.spawnPassingWell();
+                } else if (this.params.passingWellStrength === 0) {
+                    this.passingWell.isActive = false;
+                }
+                // Regenerate flow field for passing well
+                if (this.params.flowFieldType === 'passingWell') {
+                    this.generateFlowField();
+                }
             }
             
             
@@ -288,6 +317,16 @@ class MovementEngine {
                     width, height, this.params.flowStrength, time
                 );
                 break;
+            case 'passingWell':
+                // Pass the current well position and strength
+                const wellPos = this.passingWell.isActive ? {
+                    x: this.passingWell.x / 4, // Scale to flow field resolution
+                    y: this.passingWell.y / 4
+                } : null;
+                flowField = this.perlinFlow.createPassingWellFlow(
+                    width, height, wellPos, this.params.passingWellStrength
+                );
+                break;
             default: // 'perlin'
                 flowField = this.perlinFlow.createFlowField(width, height, scale, time);
                 break;
@@ -303,10 +342,10 @@ class MovementEngine {
             this.gravityWells = [];
             return;
         }
-        
+
         // Much more reasonable number of gravity wells - not based on total pixels
         const wellCount = Math.max(1, Math.min(10, Math.ceil(this.params.gravityStrength * 2))); // Min 1, Max 10 wells
-        
+
         this.gravityWells = [];
         for (let i = 0; i < wellCount; i++) {
             this.gravityWells.push({
@@ -314,6 +353,75 @@ class MovementEngine {
                 y: Math.random() * this.pixelManipulator.height,
                 strength: this.params.gravityStrength * (0.5 + Math.random() * 0.5) // Vary strength
             });
+        }
+    }
+
+    spawnPassingWell() {
+        if (!this.pixelManipulator.width || !this.pixelManipulator.height || this.params.passingWellStrength <= 0) {
+            this.passingWell.isActive = false;
+            return;
+        }
+
+        const width = this.pixelManipulator.width;
+        const height = this.pixelManipulator.height;
+
+        // Choose a random edge: 0=top, 1=right, 2=bottom, 3=left
+        const edge = Math.floor(Math.random() * 4);
+
+        // Position on the chosen edge
+        switch(edge) {
+            case 0: // Top edge
+                this.passingWell.x = Math.random() * width;
+                this.passingWell.y = 0;
+                break;
+            case 1: // Right edge
+                this.passingWell.x = width;
+                this.passingWell.y = Math.random() * height;
+                break;
+            case 2: // Bottom edge
+                this.passingWell.x = Math.random() * width;
+                this.passingWell.y = height;
+                break;
+            case 3: // Left edge
+                this.passingWell.x = 0;
+                this.passingWell.y = Math.random() * height;
+                break;
+        }
+
+        // Random trajectory across the canvas
+        const targetX = Math.random() * width;
+        const targetY = Math.random() * height;
+
+        // Calculate direction vector
+        const dx = targetX - this.passingWell.x;
+        const dy = targetY - this.passingWell.y;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+
+        // Normalize and scale by speed
+        this.passingWell.dx = (dx / distance) * this.params.passingWellSpeed;
+        this.passingWell.dy = (dy / distance) * this.params.passingWellSpeed;
+
+        this.passingWell.isActive = true;
+    }
+
+    updatePassingWell() {
+        if (!this.passingWell.isActive || this.params.passingWellStrength <= 0) {
+            return;
+        }
+
+        // Move the well
+        this.passingWell.x += this.passingWell.dx;
+        this.passingWell.y += this.passingWell.dy;
+
+        // Check if well has left the canvas
+        const width = this.pixelManipulator.width;
+        const height = this.pixelManipulator.height;
+        const margin = 50; // Extra margin to ensure it's fully off-screen
+
+        if (this.passingWell.x < -margin || this.passingWell.x > width + margin ||
+            this.passingWell.y < -margin || this.passingWell.y > height + margin) {
+            // Well has left the canvas, spawn a new one
+            this.spawnPassingWell();
         }
     }
 
@@ -806,14 +914,21 @@ class MovementEngine {
         const deltaTime = Math.min(currentTime - this.lastTime, 50); // Cap at 50ms
         this.lastTime = currentTime;
         
+        // Update passing well position every frame if active
+        if (this.params.flowFieldType === 'passingWell') {
+            this.updatePassingWell();
+        }
+
         // Update flow field periodically - more frequently for dynamic types
         let updateInterval = 30; // Default: every 30 frames
         if (this.params.flowFieldType === 'swarm' || this.params.flowFieldType === 'cellular' || this.params.flowFieldType === 'centrifugal' || this.params.flowFieldType === 'chromatic') {
             updateInterval = 5; // Every 5 frames for dynamic behavior
         } else if (this.params.flowFieldType === 'feedbackEcho') {
             updateInterval = 3; // Every 3 frames for feedback echo - balance between effect and performance
+        } else if (this.params.flowFieldType === 'passingWell') {
+            updateInterval = 1; // Every frame for passing well - needs continuous update
         }
-        
+
         if (this.frameCount % updateInterval === 0) {
             this.perlinFlow.advanceTime(this.params.timeStep);
             this.generateFlowField();

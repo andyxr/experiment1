@@ -152,7 +152,7 @@ class PixelMovementDemo {
         controls.forEach(({ sliderId, displayId, parameterName, parser }) => {
             const slider = document.getElementById(sliderId);
             const valueDisplay = document.getElementById(displayId);
-            
+
             if (slider) {
                 slider.addEventListener('input', (e) => {
                     const value = parser(e.target.value);
@@ -163,6 +163,28 @@ class PixelMovementDemo {
                 });
             }
         });
+
+        // Passing Well controls
+        const passingWellStrengthSlider = document.getElementById('passing-well-strength');
+        const passingWellStrengthDisplay = document.getElementById('well-strength-value');
+        const passingWellSpeedSlider = document.getElementById('passing-well-speed');
+        const passingWellSpeedDisplay = document.getElementById('well-speed-value');
+
+        if (passingWellStrengthSlider && passingWellStrengthDisplay) {
+            passingWellStrengthSlider.addEventListener('input', (e) => {
+                const value = parseFloat(e.target.value);
+                this.movementEngine.setParameter('passingWellStrength', value);
+                passingWellStrengthDisplay.textContent = value;
+            });
+        }
+
+        if (passingWellSpeedSlider && passingWellSpeedDisplay) {
+            passingWellSpeedSlider.addEventListener('input', (e) => {
+                const value = parseFloat(e.target.value);
+                this.movementEngine.setParameter('passingWellSpeed', value);
+                passingWellSpeedDisplay.textContent = value;
+            });
+        }
         
         // Special handling for height map rotation slider enable/disable
         const heightMapSlider = document.getElementById('height-map-strength');
